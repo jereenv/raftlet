@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strconv"
 	"testing"
 )
@@ -137,8 +138,13 @@ func TestChaosIsReproducible(t *testing.T) {
 	t.Parallel()
 
 	cfg := defaultChaosConfig()
-	cfg.ticks = 1200
-	cfg.workload.MaxOps = 60
+	cfg.ticks = 3000
+	cfg.workload.MaxOps = 120
+	// Crash often and restart slowly, so that more than one node is frequently
+	// down at once. Any code that then has to *choose* between them is where
+	// accidental non-determinism hides, and this test is what finds it.
+	cfg.crashRate = 0.012
+	cfg.restartRate = 0.006
 
 	first := fingerprintRun(t, 4242, cfg)
 	second := fingerprintRun(t, 4242, cfg)
@@ -216,13 +222,12 @@ func runChaos(t *testing.T, seed uint64, cfg chaosConfig) {
 			}
 		}
 		if len(down) > 0 && rnd.Float64() < cfg.restartRate {
-			for id := range down {
-				if err := c.Restart(id); err != nil {
-					t.Fatalf("restart node %d: %v", id, err)
-				}
-				delete(down, id)
-				break
+			ids := crashedIDs(down)
+			id := ids[rnd.IntN(len(ids))]
+			if err := c.Restart(id); err != nil {
+				t.Fatalf("restart node %d: %v", id, err)
 			}
+			delete(down, id)
 		}
 		if rnd.Float64() < cfg.partitionRate {
 			c.Network().Partition(randomSplit(c, rnd.IntN(2) == 0))
@@ -243,7 +248,7 @@ func runChaos(t *testing.T, seed uint64, cfg chaosConfig) {
 	// violates an invariant on the way or never agrees.
 	workload.Finish()
 	c.Network().Heal()
-	for id := range down {
+	for _, id := range crashedIDs(down) {
 		if err := c.Restart(id); err != nil {
 			t.Fatalf("restart node %d: %v", id, err)
 		}
@@ -281,6 +286,20 @@ func runChaos(t *testing.T, seed uint64, cfg chaosConfig) {
 		}
 		t.Fatalf("%v\nreproduce with: go test ./internal/simulation/ -run '%s' -v", err, t.Name())
 	}
+}
+
+// crashedIDs returns the crashed node ids in a stable order.
+//
+// Ranging over the map directly would pick an arbitrary node to restart, and
+// Go randomizes map iteration, so the run would stop being a function of its
+// seed. TestChaosIsReproducible catches exactly this.
+func crashedIDs(down map[uint64]bool) []uint64 {
+	ids := make([]uint64, 0, len(down))
+	for id := range down {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids
 }
 
 func countStats(w *Workload) (completed, abandoned, rejected int) {
@@ -356,8 +375,22 @@ func describe(c *Cluster) string {
 			continue
 		}
 		st := r.Node.Status()
-		s += fmt.Sprintf("[node %d %s term=%d commit=%d applied=%d last=%d] ",
+		s += fmt.Sprintf("[node %d %s term=%d commit=%d applied=%d last=%d",
 			r.ID, st.RaftState, st.Term, st.Commit, st.Applied, st.LastIndex)
+		// A leader's per-follower replication state is what explains a
+		// follower that is not catching up.
+		if len(st.Progress) > 0 {
+			ids := make([]uint64, 0, len(st.Progress))
+			for id := range st.Progress {
+				ids = append(ids, id)
+			}
+			sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+			for _, id := range ids {
+				pr := st.Progress[id]
+				s += fmt.Sprintf(" pr[%d]=%s", id, pr.String())
+			}
+		}
+		s += "] "
 	}
 	return s
 }
@@ -422,13 +455,12 @@ func fingerprintRun(t *testing.T, seed uint64, cfg chaosConfig) string {
 			}
 		}
 		if len(down) > 0 && rnd.Float64() < cfg.restartRate {
-			for id := range down {
-				if err := c.Restart(id); err != nil {
-					t.Fatalf("restart: %v", err)
-				}
-				delete(down, id)
-				break
+			ids := crashedIDs(down)
+			id := ids[rnd.IntN(len(ids))]
+			if err := c.Restart(id); err != nil {
+				t.Fatalf("restart: %v", err)
 			}
+			delete(down, id)
 		}
 		if rnd.Float64() < cfg.partitionRate {
 			c.Network().Partition(randomSplit(c, rnd.IntN(2) == 0))
