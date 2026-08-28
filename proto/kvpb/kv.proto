@@ -1,0 +1,64 @@
+syntax = "proto3";
+
+package raftlet.kv.v1;
+
+option go_package = "github.com/jereenv/raftlet/proto/kvpb;kvpb";
+
+enum Op {
+  OP_UNSPECIFIED = 0;
+  OP_PUT = 1;
+  OP_DELETE = 2;
+  // OP_CAS writes value only if the current value matches the expectation
+  // carried in the command.
+  OP_CAS = 3;
+}
+
+// Command is the payload of a normal log entry. It is applied deterministically
+// by every replica.
+message Command {
+  // client_id and seq implement the session de-duplication scheme from the
+  // Raft paper (section 8): a command that is retried after a timeout is
+  // applied exactly once.
+  uint64 client_id = 1;
+  uint64 seq = 2;
+
+  Op op = 3;
+  string key = 4;
+  bytes value = 5;
+
+  // expected is the value OP_CAS compares against.
+  bytes expected = 6;
+  // expect_absent makes OP_CAS succeed only when the key does not exist.
+  // It exists because "expected is empty" is ambiguous with "expected is the
+  // empty value".
+  bool expect_absent = 7;
+}
+
+// Result is what applying a Command produced.
+message Result {
+  // ok is false when a conditional operation did not fire (a failed CAS).
+  bool ok = 1;
+  // found reports whether the key existed before the operation.
+  bool found = 2;
+  // value is the key's value before the operation, when found.
+  bytes value = 3;
+}
+
+message KVPair {
+  string key = 1;
+  bytes value = 2;
+}
+
+message Session {
+  uint64 client_id = 1;
+  uint64 seq = 2;
+  Result result = 3;
+}
+
+// State is the serialized state machine, used as snapshot payload. Pairs and
+// sessions are always written in sorted order so that two replicas holding the
+// same logical state produce byte-identical snapshots.
+message State {
+  repeated KVPair pairs = 1;
+  repeated Session sessions = 2;
+}

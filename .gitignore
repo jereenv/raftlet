@@ -1,0 +1,10 @@
+bin/
+coverage.out
+coverage.html
+
+# Local cluster data written by docker compose or a manual run.
+data/
+*.wal
+*.snap
+
+.DS_Store

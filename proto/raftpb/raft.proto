@@ -1,0 +1,113 @@
+syntax = "proto3";
+
+package raftlet.raft.v1;
+
+option go_package = "github.com/jereenv/raftlet/proto/raftpb;raftpb";
+
+// EntryType distinguishes the kinds of records that can occupy a slot in the
+// replicated log.
+enum EntryType {
+  ENTRY_TYPE_UNSPECIFIED = 0;
+  // ENTRY_TYPE_NORMAL carries an opaque command for the application state
+  // machine.
+  ENTRY_TYPE_NORMAL = 1;
+  // ENTRY_TYPE_NOOP is the empty entry a freshly elected leader appends so it
+  // can commit an entry from its own term. See DESIGN.md ("commitment rule").
+  ENTRY_TYPE_NOOP = 2;
+}
+
+// Entry is a single slot in the replicated log.
+message Entry {
+  uint64 term = 1;
+  uint64 index = 2;
+  EntryType type = 3;
+  bytes data = 4;
+}
+
+// SnapshotMetadata describes the log prefix that a snapshot replaces.
+message SnapshotMetadata {
+  // index is the last log index included in the snapshot.
+  uint64 index = 1;
+  // term is the term of the entry at index.
+  uint64 term = 2;
+  // voters is the membership configuration as of index.
+  repeated uint64 voters = 3;
+}
+
+// Snapshot is a compacted representation of the state machine plus the
+// metadata describing which log prefix it replaces.
+message Snapshot {
+  SnapshotMetadata metadata = 1;
+  bytes data = 2;
+}
+
+// HardState is the subset of Raft state that must be durable before any
+// message that depends on it is sent.
+message HardState {
+  uint64 term = 1;
+  uint64 vote = 2;
+  uint64 commit = 3;
+}
+
+// MessageType enumerates the RPCs exchanged between peers. Local events
+// (propose, campaign, read-index) are method calls on RaftNode rather than
+// messages, so every value here is something that genuinely crosses the wire.
+enum MessageType {
+  MESSAGE_TYPE_UNSPECIFIED = 0;
+  MESSAGE_TYPE_APPEND = 1;
+  MESSAGE_TYPE_APPEND_RESP = 2;
+  MESSAGE_TYPE_VOTE = 3;
+  MESSAGE_TYPE_VOTE_RESP = 4;
+  MESSAGE_TYPE_PRE_VOTE = 5;
+  MESSAGE_TYPE_PRE_VOTE_RESP = 6;
+  MESSAGE_TYPE_HEARTBEAT = 7;
+  MESSAGE_TYPE_HEARTBEAT_RESP = 8;
+  MESSAGE_TYPE_SNAPSHOT = 9;
+  MESSAGE_TYPE_READ_INDEX = 10;
+  MESSAGE_TYPE_READ_INDEX_RESP = 11;
+}
+
+// Message is the single envelope used for every peer-to-peer RPC. Fields are
+// reused across message types; the comments give the meaning per type.
+message Message {
+  MessageType type = 1;
+  uint64 to = 2;
+  uint64 from = 3;
+  // term is the sender's term. Zero for pre-vote responses, which are
+  // deliberately term-less so they cannot bump the receiver's term.
+  uint64 term = 4;
+
+  // log_term is the term of the entry at `index`:
+  //   APPEND        - term of the entry preceding entries[0] (prevLogTerm)
+  //   VOTE/PRE_VOTE - term of the candidate's last log entry
+  //   APPEND_RESP   - on reject, the term of the follower's conflicting entry
+  uint64 log_term = 5;
+
+  // index means:
+  //   APPEND        - index of the entry preceding entries[0] (prevLogIndex)
+  //   VOTE/PRE_VOTE - index of the candidate's last log entry
+  //   APPEND_RESP   - on success, the highest index now replicated
+  //   READ_INDEX_*  - the committed index the read must observe
+  uint64 index = 6;
+
+  repeated Entry entries = 7;
+  // commit is the sender's commit index (leader commit for APPEND/HEARTBEAT).
+  uint64 commit = 8;
+  Snapshot snapshot = 9;
+  bool reject = 10;
+  // reject_hint is the follower's suggested next index after a failed
+  // consistency check, so the leader can back up faster than one index a time.
+  uint64 reject_hint = 11;
+  // context carries the opaque read-index request identifier through
+  // HEARTBEAT/HEARTBEAT_RESP and READ_INDEX/READ_INDEX_RESP.
+  bytes context = 12;
+}
+
+message Ack {}
+
+// RaftTransport carries Raft messages between peers. A sender opens one
+// client stream per peer and pushes messages onto it; Raft messages are
+// idempotent and loss-tolerant, so no per-message acknowledgement is needed.
+service RaftTransport {
+  rpc Send(stream Message) returns (Ack);
+}
