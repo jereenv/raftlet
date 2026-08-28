@@ -213,6 +213,17 @@ The follower restores it, jumps its commit index to the snapshot index, and
 replies with an AppendEntries response at that index, which returns the leader to
 normal replication.
 
+A peer in Snapshot mode is paused, so nothing else is sent to it until that
+reply arrives — and the transport is best effort, so the reply may never come.
+etcd solves this by having the application report snapshot delivery back to the
+core; raftlet instead times the attempt out inside the core
+(`retryStalledSnapshots`), abandoning a snapshot that has gone unacknowledged for
+an election timeout and returning the follower to probing. Without it a single
+dropped snapshot strands that follower permanently: the rest of the cluster keeps
+making progress while it sits frozen at an old index. This is a liveness bug with
+no safety symptom, so no invariant catches it; the chaos suite found it as a
+failure to converge, on seed 165 of a 400-seed run.
+
 The key-value snapshot format writes keys and sessions in sorted order and uses
 deterministic protobuf marshalling, so two replicas holding the same logical
 state produce byte-identical snapshots. That is not required for correctness, but

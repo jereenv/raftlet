@@ -324,11 +324,21 @@ replays, every time. `TestChaosIsReproducible` runs one seed twice and compares 
 fingerprint of the final cluster state, the network counters and the whole client
 history, so the guarantee itself is under test.
 
-This is not theoretical. The HardState-loss bug described in
-[DESIGN.md](DESIGN.md#persistence) — where log compaction could delete the only
-record of a node's term and vote, letting it vote twice in one term — was found
-by the chaos suite on its third seed, as a term-monotonicity violation after a
-restart.
+This is not theoretical. Three real bugs in this repository were found this way:
+
+- **Log compaction could delete the only record of a node's term and vote**,
+  letting it come back after a crash and vote twice in one term. It surfaced as
+  a term-monotonicity violation after a restart, on the third seed ever run.
+  ([DESIGN.md](DESIGN.md#persistence))
+- **A dropped InstallSnapshot stranded a follower permanently**, because a peer
+  awaiting a snapshot is paused and nothing retried it. Pure liveness, no safety
+  symptom, so no invariant fired — it showed up as a cluster that would not
+  converge, on seed 165 of a 400-seed run.
+  ([DESIGN.md](DESIGN.md#snapshots-and-log-compaction))
+- **The chaos harness itself was non-deterministic**, choosing which crashed
+  node to restart by ranging over a map. `TestChaosIsReproducible` caught it —
+  which is the argument for having that test at all, since without it every
+  other seed-based guarantee in the suite would have been quietly false.
 
 ## What it does
 
