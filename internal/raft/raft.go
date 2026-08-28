@@ -358,9 +358,41 @@ func (r *RaftNode) tickHeartbeat() {
 	if r.state != StateLeader {
 		return
 	}
+
+	r.retryStalledSnapshots()
+
 	if r.heartbeatElapsed >= r.heartbeatTimeout {
 		r.heartbeatElapsed = 0
 		r.bcastHeartbeat()
+	}
+}
+
+// retryStalledSnapshots gives up on snapshots that were never acknowledged.
+//
+// The transport is best effort, so a snapshot can be lost in flight, and the
+// follower can crash while installing one. Either way no response ever arrives,
+// and because a peer in Snapshot state is paused, that follower would never
+// receive another append: it would sit permanently behind while the rest of the
+// cluster made progress. Abandoning the attempt returns it to probing, which
+// re-sends the snapshot, or plain entries if the log now reaches back far
+// enough.
+func (r *RaftNode) retryStalledSnapshots() {
+	for _, id := range r.peers {
+		if id == r.id {
+			continue
+		}
+		pr := r.prs[id]
+		if pr.State != ProgressStateSnapshot {
+			continue
+		}
+		pr.SnapshotWait++
+		if pr.SnapshotWait < r.electionTimeout {
+			continue
+		}
+		r.logger.Logf("node %d: snapshot at index %d to %d was never acknowledged, retrying",
+			r.id, pr.PendingSnapshot, id)
+		pr.becomeProbe()
+		r.sendAppend(id)
 	}
 }
 

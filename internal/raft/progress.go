@@ -51,6 +51,11 @@ type Progress struct {
 
 	// ProbeSent throttles Probe state to one in-flight AppendEntries.
 	ProbeSent bool
+
+	// SnapshotWait counts leader ticks spent in Snapshot state. The transport
+	// is best effort, so a snapshot can be dropped in flight and no reply will
+	// ever arrive; without a timer the follower would stay paused forever.
+	SnapshotWait int
 }
 
 func (pr *Progress) becomeProbe() {
@@ -79,6 +84,7 @@ func (pr *Progress) becomeSnapshot(snapshotIndex uint64) {
 func (pr *Progress) resetState(state ProgressState) {
 	pr.ProbeSent = false
 	pr.PendingSnapshot = 0
+	pr.SnapshotWait = 0
 	pr.State = state
 }
 
