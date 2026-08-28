@@ -1,0 +1,74 @@
+# A three-node raftlet cluster.
+#
+#   docker compose up --build
+#
+# Each node's client API is published on the host as 8001, 8002 and 8003.
+# Inside the compose network the nodes address each other by service name on
+# port 9001, which is never published: peer traffic stays internal.
+#
+# The redirect targets given to -http-peers are the host-published addresses,
+# so that a 307 returned to curl running on the host is actually followable.
+
+x-raftlet: &raftlet
+  build:
+    context: .
+  # A node stopped by hand stays stopped, which is what makes the failover
+  # walkthrough in the README work; a node that dies on its own comes back.
+  restart: unless-stopped
+
+services:
+  raftlet-1:
+    <<: *raftlet
+    container_name: raftlet-1
+    hostname: raftlet-1
+    command:
+      - -id=1
+      - -peers=1=raftlet-1:9001,2=raftlet-2:9001,3=raftlet-3:9001
+      - -http-peers=1=http://localhost:8001,2=http://localhost:8002,3=http://localhost:8003
+      - -listen-peer=0.0.0.0:9001
+      - -listen-http=0.0.0.0:8001
+      - -data-dir=/data
+      - -verbose
+    ports:
+      - "8001:8001"
+    volumes:
+      - raftlet-1-data:/data
+
+  raftlet-2:
+    <<: *raftlet
+    container_name: raftlet-2
+    hostname: raftlet-2
+    command:
+      - -id=2
+      - -peers=1=raftlet-1:9001,2=raftlet-2:9001,3=raftlet-3:9001
+      - -http-peers=1=http://localhost:8001,2=http://localhost:8002,3=http://localhost:8003
+      - -listen-peer=0.0.0.0:9001
+      - -listen-http=0.0.0.0:8001
+      - -data-dir=/data
+      - -verbose
+    ports:
+      - "8002:8001"
+    volumes:
+      - raftlet-2-data:/data
+
+  raftlet-3:
+    <<: *raftlet
+    container_name: raftlet-3
+    hostname: raftlet-3
+    command:
+      - -id=3
+      - -peers=1=raftlet-1:9001,2=raftlet-2:9001,3=raftlet-3:9001
+      - -http-peers=1=http://localhost:8001,2=http://localhost:8002,3=http://localhost:8003
+      - -listen-peer=0.0.0.0:9001
+      - -listen-http=0.0.0.0:8001
+      - -data-dir=/data
+      - -verbose
+    ports:
+      - "8003:8001"
+    volumes:
+      - raftlet-3-data:/data
+
+volumes:
+  raftlet-1-data:
+  raftlet-2-data:
+  raftlet-3-data:
